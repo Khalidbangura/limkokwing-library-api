@@ -1,6 +1,30 @@
 """
-Limkokwing Library Management API
-Simulates async REST endpoints for book search, borrowing, returns, and overdue tracking.
+=============================================================
+  Limkokwing Library Management API
+  ===================================
+  Version   : 1.1.0
+  Author    : Khalidbangura
+  GitHub    : github.com/Khalidbangura/limkokwing-library-api
+  Language  : Python 3.10+
+  License   : MIT
+
+  Simulates async REST endpoints for:
+    - Book search  (title, author, category)
+    - Borrowing & returning books
+    - Overdue fine tracking
+    - User borrowing history
+    - Concurrent multi-user access via asyncio
+
+  Endpoints:
+    GET  /books        - Search the catalogue
+    POST /borrow       - Issue a 14-day book loan
+    POST /return       - Return a book + auto fine calc
+    GET  /overdue      - List all overdue loans
+    GET  /history      - View a user's borrowing history
+
+  Fine Rate  : RM 1.50 per overdue day
+  Loan Period: 14 days
+=============================================================
 """
 
 import asyncio
@@ -8,9 +32,11 @@ import json
 from datetime import datetime, timedelta
 from typing import Optional
 
-# ─────────────────────────────────────────────
-# In-memory "database" (simulates a real DB)
-# ─────────────────────────────────────────────
+
+# ---------------------------------------------------------
+# In-memory "database"
+# Replace with asyncpg / motor in production
+# ---------------------------------------------------------
 
 BOOKS: dict[str, dict] = {
     "B001": {
@@ -58,30 +84,61 @@ BOOKS: dict[str, dict] = {
         "total_copies": 2,
         "available_copies": 2,
     },
+    "B006": {
+        "id": "B006",
+        "title": "Artificial Intelligence: A Modern Approach",
+        "author": "Stuart Russell",
+        "category": "Computer Science",
+        "available": True,
+        "total_copies": 3,
+        "available_copies": 3,
+    },
+    "B007": {
+        "id": "B007",
+        "title": "Creative Economy and Innovation",
+        "author": "John Howkins",
+        "category": "Business",
+        "available": True,
+        "total_copies": 2,
+        "available_copies": 2,
+    },
 }
 
-BORROWING_RECORDS: dict[str, dict] = {}  # record_id -> record
-FINE_PER_DAY: float = 1.50  # RM 1.50 per overdue day
+BORROWING_RECORDS: dict[str, dict] = {}    # record_id -> record
+FINE_PER_DAY: float = 1.50                 # RM 1.50 per overdue day
 LOAN_PERIOD_DAYS: int = 14
 
 
-# ─────────────────────────────────────────────
+# ---------------------------------------------------------
 # Utility Helpers
-# ─────────────────────────────────────────────
+# ---------------------------------------------------------
 
 def success_response(data: dict | list, message: str = "OK") -> dict:
-    return {"status": 200, "message": message, "data": data}
+    return {
+        "status": 200,
+        "message": message,
+        "timestamp": datetime.now().isoformat(),
+        "data": data,
+    }
+
 
 def error_response(code: int, message: str) -> dict:
-    return {"status": code, "message": message, "data": None}
+    return {
+        "status": code,
+        "message": message,
+        "timestamp": datetime.now().isoformat(),
+        "data": None,
+    }
+
 
 def generate_record_id(user_id: str, book_id: str) -> str:
-    return f"REC-{user_id}-{book_id}-{datetime.now().strftime('%Y%m%d%H%M%S')}"
+    ts = datetime.now().strftime("%Y%m%d%H%M%S%f")[:18]
+    return f"REC-{user_id}-{book_id}-{ts}"
 
 
-# ─────────────────────────────────────────────
-# ENDPOINT 1: GET /books  — Search for books
-# ─────────────────────────────────────────────
+# ---------------------------------------------------------
+# ENDPOINT 1: GET /books  -- Search the catalogue
+# ---------------------------------------------------------
 
 async def get_books(
     title: Optional[str] = None,
@@ -91,22 +148,23 @@ async def get_books(
     """
     Search the library catalogue by title, author, or category.
     All filters are case-insensitive and support partial matching.
+    Multiple filters can be combined (AND logic).
 
-    Input:
-        title    (str, optional) – e.g. "Python"
-        author   (str, optional) – e.g. "Cormen"
-        category (str, optional) – e.g. "Computer Science"
+    Args:
+        title    : Partial book title  (e.g. "Python")
+        author   : Partial author name (e.g. "Cormen")
+        category : Category name       (e.g. "Computer Science")
 
-    Output:
-        List of matching book objects with availability info.
+    Returns:
+        JSON envelope with a list of matching book objects.
     """
-    await asyncio.sleep(0.05)          # simulate network/DB latency
+    await asyncio.sleep(0.05)
 
     results: list[dict] = []
     for book in BOOKS.values():
-        if title and title.lower() not in book["title"].lower():
+        if title    and title.lower()    not in book["title"].lower():
             continue
-        if author and author.lower() not in book["author"].lower():
+        if author   and author.lower()   not in book["author"].lower():
             continue
         if category and category.lower() not in book["category"].lower():
             continue
@@ -118,224 +176,284 @@ async def get_books(
     return success_response(results, f"Found {len(results)} book(s).")
 
 
-# ─────────────────────────────────────────────
-# ENDPOINT 2: POST /borrow  — Borrow a book
-# ─────────────────────────────────────────────
+# ---------------------------------------------------------
+# ENDPOINT 2: POST /borrow  -- Borrow a book
+# ---------------------------------------------------------
 
 async def post_borrow(user_id: str, book_id: str) -> dict:
     """
-    Borrow a book on behalf of a registered user.
+    Issue a 14-day book loan to a registered user.
 
-    Input:
-        user_id (str) – e.g. "STU-2024-001"
-        book_id (str) – e.g. "B001"
+    Business rules:
+      - Book must exist in the catalogue
+      - At least one copy must be available
+      - User must not already hold an active loan for the same book
 
-    Output:
-        Borrowing record with due date, or error if unavailable.
+    Args:
+        user_id : Student/staff ID (e.g. "STU-2024-001")
+        book_id : Book catalogue ID (e.g. "B001")
+
+    Returns:
+        Borrowing record with record_id, borrow_date, due_date.
     """
-    await asyncio.sleep(0.08)          # simulate DB write latency
+    await asyncio.sleep(0.08)
 
-    # Validate book exists
     if book_id not in BOOKS:
         return error_response(404, f"Book '{book_id}' not found in the catalogue.")
 
     book = BOOKS[book_id]
 
-    # Check availability
     if book["available_copies"] < 1:
-        return error_response(409, f"Sorry, '{book['title']}' is currently out of stock.")
+        return error_response(409, f"'{book['title']}' is currently out of stock.")
 
-    # Check user hasn't already borrowed the same book
     for rec in BORROWING_RECORDS.values():
-        if rec["user_id"] == user_id and rec["book_id"] == book_id and rec["status"] == "borrowed":
+        if (
+            rec["user_id"]  == user_id
+            and rec["book_id"] == book_id
+            and rec["status"]  == "borrowed"
+        ):
             return error_response(409, "You already have an active loan for this book.")
 
-    # Create borrowing record
     borrow_date = datetime.now()
-    due_date = borrow_date + timedelta(days=LOAN_PERIOD_DAYS)
-    record_id = generate_record_id(user_id, book_id)
+    due_date    = borrow_date + timedelta(days=LOAN_PERIOD_DAYS)
+    record_id   = generate_record_id(user_id, book_id)
 
     BORROWING_RECORDS[record_id] = {
-        "record_id": record_id,
-        "user_id": user_id,
-        "book_id": book_id,
-        "book_title": book["title"],
-        "borrow_date": borrow_date.isoformat(),
-        "due_date": due_date.isoformat(),
-        "return_date": None,
-        "status": "borrowed",
-        "fine_amount": 0.0,
+        "record_id"   : record_id,
+        "user_id"     : user_id,
+        "book_id"     : book_id,
+        "book_title"  : book["title"],
+        "borrow_date" : borrow_date.isoformat(),
+        "due_date"    : due_date.isoformat(),
+        "return_date" : None,
+        "status"      : "borrowed",
+        "fine_amount" : 0.0,
+        "days_overdue": 0,
     }
 
-    # Update stock
     BOOKS[book_id]["available_copies"] -= 1
     if BOOKS[book_id]["available_copies"] == 0:
         BOOKS[book_id]["available"] = False
 
     return success_response(
         BORROWING_RECORDS[record_id],
-        f"Book borrowed successfully. Due date: {due_date.strftime('%d %b %Y')}.",
+        f"Borrowed successfully. Please return by {due_date.strftime('%d %b %Y')}.",
     )
 
 
-# ─────────────────────────────────────────────
-# ENDPOINT 3: POST /return  — Return a book
-# ─────────────────────────────────────────────
+# ---------------------------------------------------------
+# ENDPOINT 3: POST /return  -- Return a book
+# ---------------------------------------------------------
 
 async def post_return(record_id: str) -> dict:
     """
-    Return a borrowed book. Calculates any overdue fine automatically.
+    Process the return of a borrowed book.
+    Automatically calculates any overdue fine.
 
-    Input:
-        record_id (str) – e.g. "REC-STU-2024-001-B001-20250101120000"
+    Fine formula: max(0, days_overdue) x RM 1.50
 
-    Output:
-        Updated record with return date and any applicable fine, or error.
+    Args:
+        record_id : Unique borrowing record ID
+
+    Returns:
+        Updated record with return_date, status="returned",
+        days_overdue, and fine_amount in RM.
     """
     await asyncio.sleep(0.07)
 
-    # Validate record
     if record_id not in BORROWING_RECORDS:
-        return error_response(404, f"Borrowing record '{record_id}' not found.")
+        return error_response(404, f"Record '{record_id}' not found.")
 
     record = BORROWING_RECORDS[record_id]
 
     if record["status"] == "returned":
         return error_response(409, "This book has already been returned.")
 
-    return_date = datetime.now()
-    due_date = datetime.fromisoformat(record["due_date"])
+    return_date  = datetime.now()
+    due_date     = datetime.fromisoformat(record["due_date"])
+    days_overdue = max(0, (return_date - due_date).days)
+    fine         = round(days_overdue * FINE_PER_DAY, 2)
 
-    # Calculate fine
-    fine = 0.0
-    days_overdue = (return_date - due_date).days
-    if days_overdue > 0:
-        fine = round(days_overdue * FINE_PER_DAY, 2)
+    record["return_date"]  = return_date.isoformat()
+    record["status"]       = "returned"
+    record["fine_amount"]  = fine
+    record["days_overdue"] = days_overdue
 
-    # Update record
-    record["return_date"] = return_date.isoformat()
-    record["status"] = "returned"
-    record["fine_amount"] = fine
-    record["days_overdue"] = max(0, days_overdue)
-
-    # Restock book
     book_id = record["book_id"]
     BOOKS[book_id]["available_copies"] += 1
     BOOKS[book_id]["available"] = True
 
     msg = "Book returned successfully."
     if fine > 0:
-        msg += f" Overdue fine: RM {fine:.2f} ({days_overdue} day(s))."
+        msg += f" Overdue fine: RM {fine:.2f} ({days_overdue} day(s) late)."
 
     return success_response(record, msg)
 
 
-# ─────────────────────────────────────────────
-# ENDPOINT 4: GET /overdue  — Track overdue books
-# ─────────────────────────────────────────────
+# ---------------------------------------------------------
+# ENDPOINT 4: GET /overdue  -- Track overdue loans
+# ---------------------------------------------------------
 
 async def get_overdue(user_id: Optional[str] = None) -> dict:
     """
-    Retrieve all currently overdue borrowing records.
-    Staff can view all; optionally filter by a specific student/user ID.
+    Return all currently overdue (unreturned, past due date) loans.
+    Staff can see all records; optionally filter by user.
 
-    Input:
-        user_id (str, optional) – filter to a specific user
+    Args:
+        user_id : Optional student/staff ID to filter results
 
-    Output:
-        List of overdue records with fine amounts calculated.
+    Returns:
+        List of overdue records with days_overdue and fine_amount.
     """
     await asyncio.sleep(0.06)
 
-    now = datetime.now()
-    overdue_list: list[dict] = []
+    now          = datetime.now()
+    overdue_list : list[dict] = []
 
     for record in BORROWING_RECORDS.values():
         if record["status"] != "borrowed":
             continue
 
-        due_date = datetime.fromisoformat(record["due_date"])
+        due_date     = datetime.fromisoformat(record["due_date"])
         days_overdue = (now - due_date).days
 
-        if days_overdue > 0:
-            if user_id and record["user_id"] != user_id:
-                continue
+        if days_overdue <= 0:
+            continue
 
-            fine = round(days_overdue * FINE_PER_DAY, 2)
-            overdue_list.append({
-                **record,
-                "days_overdue": days_overdue,
-                "fine_amount": fine,
-            })
+        if user_id and record["user_id"] != user_id:
+            continue
+
+        overdue_list.append({
+            **record,
+            "days_overdue": days_overdue,
+            "fine_amount" : round(days_overdue * FINE_PER_DAY, 2),
+        })
 
     if not overdue_list:
         return success_response([], "No overdue records found.")
 
-    return success_response(overdue_list, f"{len(overdue_list)} overdue record(s) found.")
+    total_fines = sum(r["fine_amount"] for r in overdue_list)
+    return success_response(
+        overdue_list,
+        f"{len(overdue_list)} overdue record(s). Total fines: RM {total_fines:.2f}.",
+    )
 
 
-# ─────────────────────────────────────────────
-# CONCURRENT SIMULATION — multiple users borrow
-# ─────────────────────────────────────────────
+# ---------------------------------------------------------
+# ENDPOINT 5: GET /history  -- User borrowing history
+# ---------------------------------------------------------
+
+async def get_history(user_id: str) -> dict:
+    """
+    Retrieve the complete borrowing history for a specific user,
+    sorted by borrow_date descending (most recent first).
+
+    Args:
+        user_id : Registered student/staff ID (e.g. "STU-2024-001")
+
+    Returns:
+        All borrowing records for the user plus a summary:
+        total borrowed, active loans, total fines paid.
+    """
+    await asyncio.sleep(0.05)
+
+    if not user_id or not user_id.strip():
+        return error_response(400, "user_id is required.")
+
+    records = [
+        rec for rec in BORROWING_RECORDS.values()
+        if rec["user_id"] == user_id
+    ]
+
+    if not records:
+        return error_response(404, f"No borrowing history found for user '{user_id}'.")
+
+    records_sorted = sorted(records, key=lambda r: r["borrow_date"], reverse=True)
+    total_fines    = sum(r["fine_amount"] for r in records_sorted)
+    active_loans   = sum(1 for r in records_sorted if r["status"] == "borrowed")
+
+    return success_response(
+        {
+            "user_id"        : user_id,
+            "total_borrowed" : len(records_sorted),
+            "active_loans"   : active_loans,
+            "total_fines_rm" : round(total_fines, 2),
+            "records"        : records_sorted,
+        },
+        f"History for {user_id}: {len(records_sorted)} loan(s), RM {total_fines:.2f} in fines.",
+    )
+
+
+# ---------------------------------------------------------
+# CONCURRENT SIMULATION
+# ---------------------------------------------------------
+
+def print_section(title: str) -> None:
+    print(f"\n{'─' * 60}")
+    print(f"  {title}")
+    print("─" * 60)
+
 
 async def simulate_concurrent_borrowing() -> None:
     """
-    Simulates three students attempting to borrow books simultaneously,
-    demonstrating async concurrency — no student waits for another to finish.
+    Demonstrates concurrent library operations across five students.
+    asyncio.gather() fires all requests simultaneously so no single
+    user blocks another -- essential for a busy university library.
     """
     print("\n" + "=" * 60)
-    print("  LIMKOKWING LIBRARY API — CONCURRENT SIMULATION")
+    print("  LIMKOKWING LIBRARY API  |  v1.1.0  |  SIMULATION")
     print("=" * 60)
 
-    # ── Search Demo ──────────────────────────────────────────
-    print("\n📚  [GET /books?category=Computer+Science]")
-    result = await get_books(category="Computer Science")
-    print(json.dumps(result, indent=2))
+    # 1. Search
+    print_section("GET /books?category=Computer+Science")
+    print(json.dumps(await get_books(category="Computer Science"), indent=2))
 
-    # ── Concurrent Borrow Requests ───────────────────────────
-    print("\n⚡  [POST /borrow] — Three students borrowing at the same time...")
-    borrow_tasks = [
-        post_borrow("STU-2024-001", "B001"),   # Aigerim borrows Python book
-        post_borrow("STU-2024-002", "B002"),   # Darren borrows Algorithms book
-        post_borrow("STU-2024-003", "B003"),   # Fatima borrows Leadership book
-    ]
-    borrow_results = await asyncio.gather(*borrow_tasks)
-
+    # 2. Five concurrent borrows
+    print_section("POST /borrow  --  5 students borrowing simultaneously")
+    borrow_results = await asyncio.gather(
+        post_borrow("STU-2024-001", "B001"),
+        post_borrow("STU-2024-002", "B002"),
+        post_borrow("STU-2024-003", "B003"),
+        post_borrow("STU-2024-004", "B006"),
+        post_borrow("STU-2024-005", "B007"),
+    )
     record_ids: list[str] = []
     for i, res in enumerate(borrow_results, 1):
-        print(f"\n  Student {i} borrow response:")
-        print(json.dumps(res, indent=4))
+        status = "OK" if res["status"] == 200 else "ERR"
+        print(f"  [{status}] Student {i}: {res['message']}")
         if res["status"] == 200:
             record_ids.append(res["data"]["record_id"])
 
-    # ── Concurrent Return Requests ───────────────────────────
-    if record_ids:
-        print("\n🔄  [POST /return] — Two students returning books simultaneously...")
-        return_tasks = [post_return(rid) for rid in record_ids[:2]]
-        return_results = await asyncio.gather(*return_tasks)
-
+    # 3. Two concurrent returns
+    if len(record_ids) >= 2:
+        print_section("POST /return  --  2 students returning simultaneously")
+        return_results = await asyncio.gather(*[post_return(rid) for rid in record_ids[:2]])
         for i, res in enumerate(return_results, 1):
-            print(f"\n  Student {i} return response:")
-            print(json.dumps(res, indent=4))
+            print(f"  [OK] Student {i}: {res['message']}")
 
-    # ── Overdue Check ─────────────────────────────────────────
-    print("\n🚨  [GET /overdue] — Checking for overdue books...")
-    overdue_result = await get_overdue()
-    print(json.dumps(overdue_result, indent=2))
+    # 4. Overdue check
+    print_section("GET /overdue")
+    print(json.dumps(await get_overdue(), indent=2))
 
-    # ── Error Handling Demo ───────────────────────────────────
-    print("\n❌  [POST /borrow] — Attempting to borrow a non-existent book...")
-    err_result = await post_borrow("STU-2024-001", "B999")
-    print(json.dumps(err_result, indent=2))
+    # 5. History
+    print_section("GET /history?user_id=STU-2024-001")
+    print(json.dumps(await get_history("STU-2024-001"), indent=2))
+
+    # 6. Error cases
+    print_section("POST /borrow  --  ERROR: book does not exist")
+    print(json.dumps(await post_borrow("STU-2024-001", "B999"), indent=2))
+
+    print_section("POST /borrow  --  ERROR: duplicate active loan")
+    print(json.dumps(await post_borrow("STU-2024-003", "B003"), indent=2))
 
     print("\n" + "=" * 60)
     print("  SIMULATION COMPLETE")
     print("=" * 60 + "\n")
 
 
-# ─────────────────────────────────────────────
+# ---------------------------------------------------------
 # Entry Point
-# ─────────────────────────────────────────────
+# ---------------------------------------------------------
 
 if __name__ == "__main__":
     asyncio.run(simulate_concurrent_borrowing())

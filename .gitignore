@@ -1,4 +1,4 @@
-# Python
+# ─── Python ───────────────────────────────────────────
 __pycache__/
 *.py[cod]
 *.pyc
@@ -12,39 +12,66 @@ build/
 eggs/
 .eggs/
 *.egg-link
+MANIFEST
 
-# Virtual environments
+# ─── Virtual environments ─────────────────────────────
 .venv/
 venv/
 env/
 ENV/
 .env
+.env.*
+!.env.example
 
-# IDE files
+# ─── IDEs & editors ───────────────────────────────────
 .vscode/
 .idea/
 *.sublime-project
 *.sublime-workspace
+*.swp
+*.swo
+*~
 
-# OS files
+# ─── OS generated files ───────────────────────────────
 .DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
 Thumbs.db
 desktop.ini
 
-# Jupyter notebooks checkpoints
-.ipynb_checkpoints/
-
-# Testing
+# ─── Testing & coverage ───────────────────────────────
 .pytest_cache/
 htmlcov/
 .coverage
+.coverage.*
 coverage.xml
 *.cover
+.tox/
+nosetests.xml
 
-# Logs
+# ─── Jupyter ──────────────────────────────────────────
+.ipynb_checkpoints/
+*.ipynb
+
+# ─── Logs ─────────────────────────────────────────────
 *.log
 logs/
+log/
 
-# Secrets / API keys
+# ─── Distribution / packaging ─────────────────────────
+.Python
+pip-log.txt
+pip-delete-this-directory.txt
+
+# ─── Secrets & keys (never commit these) ─────────────
 .env.local
+.env.production
 secrets.json
+secrets.yaml
+*.pem
+*.key
+*.p12
+*.pfx
